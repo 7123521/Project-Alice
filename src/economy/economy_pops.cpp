@@ -770,7 +770,7 @@ auto prepare_pop_budget_templated(
 	auto total_personal_spending = adaptive_ve::min<VALUE>(can_actually_spend, personal_desired_spending);
 	auto education_scale_private = scale_from_being_rich * adaptive_ve::select<BOOL_VALUE, VALUE>(personal_desired_spending > 0.f, total_personal_spending / personal_desired_spending, 0.f);
 
-	//auto probability_to_get_education_for_free = state.world.province_get_service_satisfaction_for_free(provs, services::list::education);
+	//auto probability_to_get_education_for_free = state.world.province_get_service_actual_probability_to_obtain_for_free(provs, services::list::education);
 	auto expected_help_from_nation = adaptive_ve::select<BOOL_VALUE, VALUE>(result.can_use_free_services > 0.f, result.education.required, 0.f);
 	auto total_expected_spending = expected_help_from_nation + total_personal_spending;
 
@@ -2181,8 +2181,8 @@ void update_income_non_labor(sys::state& state) {
 					auto const housing_price = state.world.province_get_service_price(pid, services::list::urban_housing);
 					auto const housing_supply = state.world.province_get_service_supply_private(pid, services::list::urban_housing);
 					auto const housing_demand = state.world.province_get_service_demand_forbidden_public_supply(pid, services::list::urban_housing);
-					auto const housing_sold = state.world.province_get_service_sold(pid, services::list::urban_housing);
-					auto const housing_satisfaction = state.world.province_get_service_satisfaction(pid, services::list::urban_housing);
+					auto const housing_sold = state.world.province_get_service_actual_probability_to_sell(pid, services::list::urban_housing);
+					auto const housing_satisfaction = state.world.province_get_service_actual_probability_to_buy(pid, services::list::urban_housing);
 					auto const housing_output = state.world.province_get_advanced_province_building_private_output(pid, advanced_province_buildings::list::local_cities_and_towns);
 					auto const housing_revenue = housing_output * housing_sold * housing_price;
 					auto const city_size = state.world.province_get_advanced_province_building_private_size(pid, advanced_province_buildings::list::local_cities_and_towns);
@@ -2192,13 +2192,13 @@ void update_income_non_labor(sys::state& state) {
 					auto const school_price = state.world.province_get_service_price(pid, services::list::education);
 					auto const school_supply = state.world.province_get_service_supply_private(pid, services::list::education);
 					auto const school_demand = state.world.province_get_service_demand_forbidden_public_supply(pid, services::list::education);
-					auto const school_sold = state.world.province_get_service_sold(pid, services::list::education);
-					auto const school_satisfaction = state.world.province_get_service_satisfaction(pid, services::list::education);
+					auto const school_sold = state.world.province_get_service_actual_probability_to_sell(pid, services::list::education);
+					auto const school_satisfaction = state.world.province_get_service_actual_probability_to_buy(pid, services::list::education);
 					auto const school_output = state.world.province_get_advanced_province_building_private_output(pid, advanced_province_buildings::list::schools_and_universities);
 					auto const school_size = state.world.province_get_advanced_province_building_private_size(pid, advanced_province_buildings::list::schools_and_universities);
 					auto const school_labor_cost = school_size
 						* state.world.province_get_labor_price(pid, economy::labor::high_education)
-						* state.world.province_get_labor_demand_satisfaction(pid, economy::labor::high_education);
+						* state.world.province_get_labor_actual_probability_to_buy(pid, economy::labor::high_education);
 					auto const school_revenue = school_output * school_sold * school_price;
 					auto const school_bank_before = pid_index < service_trace_school_bank_before.size() ? service_trace_school_bank_before[pid_index] : 0.f;
 					auto const school_bank_after = state.world.province_get_advanced_province_building_private_savings(pid, advanced_province_buildings::list::schools_and_universities);
@@ -2473,19 +2473,19 @@ void update_income_national_subsidy(sys::state& state){
 std::vector<labor_ratio_wage> estimate_wage(sys::state const& state, dcon::province_id pid, dcon::pop_type_id ptid, bool accepted, float size) {
 	float no_education_wage =
 		state.world.province_get_labor_price(pid, labor::no_education)
-		* state.world.province_get_labor_supply_sold(pid, labor::no_education);
+		* state.world.province_get_labor_actual_probability_to_sell(pid, labor::no_education);
 	float basic_education_wage =
 		state.world.province_get_labor_price(pid, labor::basic_education)
-		* state.world.province_get_labor_supply_sold(pid, labor::basic_education); // craftsmen
+		* state.world.province_get_labor_actual_probability_to_sell(pid, labor::basic_education); // craftsmen
 	float high_education_wage =
 		state.world.province_get_labor_price(pid, labor::high_education)
-		* state.world.province_get_labor_supply_sold(pid, labor::high_education); // clerks, clergy and bureaucrats
+		* state.world.province_get_labor_actual_probability_to_sell(pid, labor::high_education); // clerks, clergy and bureaucrats
 	float guild_education_wage =
 		state.world.province_get_labor_price(pid, labor::guild_education)
-		* state.world.province_get_labor_supply_sold(pid, labor::guild_education); // artisans
+		* state.world.province_get_labor_actual_probability_to_sell(pid, labor::guild_education); // artisans
 	float high_education_and_accepted_wage =
 		state.world.province_get_labor_price(pid, labor::high_education_and_accepted)
-		* state.world.province_get_labor_supply_sold(pid, labor::high_education_and_accepted); // clerks, clergy and bureaucrats of accepted culture
+		* state.world.province_get_labor_actual_probability_to_sell(pid, labor::high_education_and_accepted); // clerks, clergy and bureaucrats of accepted culture
 
 	if(state.world.pop_type_get_is_paid_rgo_worker(ptid)) {
 		return { {labor::no_education, 1.f, size * no_education_wage } };
@@ -2545,7 +2545,7 @@ float estimate_total_wage(sys::state const& state, dcon::pop_id pop) {
 float estimate_slave_income(sys::state const& state, dcon::province_id pid, dcon::pop_type_id ptid, float size) {
 	float no_education_wage =
 		state.world.province_get_labor_price(pid, labor::no_education)
-		* state.world.province_get_labor_supply_sold(pid, labor::no_education);
+		* state.world.province_get_labor_actual_probability_to_sell(pid, labor::no_education);
 	float rgo_workers_wage =
 		state.world.province_get_pop_labor_distribution(pid, pop_labor::rgo_worker_no_education)
 		* no_education_wage;
@@ -2639,19 +2639,19 @@ void update_income_wages(sys::state& state){
 	province::ve_parallel_for_each_land_province(state, [&](auto pid) {
 		auto no_education_wage =
 			state.world.province_get_labor_price(pid, labor::no_education)
-			* state.world.province_get_labor_supply_sold(pid, labor::no_education);
+			* state.world.province_get_labor_actual_probability_to_sell(pid, labor::no_education);
 		auto basic_education_wage =
 			state.world.province_get_labor_price(pid, labor::basic_education)
-			* state.world.province_get_labor_supply_sold(pid, labor::basic_education); // craftsmen
+			* state.world.province_get_labor_actual_probability_to_sell(pid, labor::basic_education); // craftsmen
 		auto high_education_wage =
 			state.world.province_get_labor_price(pid, labor::high_education)
-			* state.world.province_get_labor_supply_sold(pid, labor::high_education); // clerks, clergy and bureaucrats
+			* state.world.province_get_labor_actual_probability_to_sell(pid, labor::high_education); // clerks, clergy and bureaucrats
 		auto guild_education_wage =
 			state.world.province_get_labor_price(pid, labor::guild_education)
-			* state.world.province_get_labor_supply_sold(pid, labor::guild_education); // artisans
+			* state.world.province_get_labor_actual_probability_to_sell(pid, labor::guild_education); // artisans
 		auto high_education_and_accepted_wage =
 			state.world.province_get_labor_price(pid, labor::high_education_and_accepted)
-			* state.world.province_get_labor_supply_sold(pid, labor::high_education_and_accepted); // clerks, clergy and bureaucrats of accepted culture
+			* state.world.province_get_labor_actual_probability_to_sell(pid, labor::high_education_and_accepted); // clerks, clergy and bureaucrats of accepted culture
 
 		auto rgo_workers_wage =
 			state.world.province_get_pop_labor_distribution(pid, pop_labor::rgo_worker_no_education)
@@ -2818,7 +2818,7 @@ void update_income_wages(sys::state& state){
 				state.world.for_each_province([&](dcon::province_id p) {
 					for(int32_t i = 0; i < labor::total; ++i) {
 						auto const d = double(state.world.province_get_labor_demand(p, i));
-						auto const s = double(state.world.province_get_labor_demand_satisfaction(p, i));
+						auto const s = double(state.world.province_get_labor_actual_probability_to_buy(p, i));
 						auto const pr = double(state.world.province_get_labor_price(p, i));
 						if(std::isfinite(d) && std::isfinite(s) && std::isfinite(pr)) {
 							helper += pr * d * s;

@@ -641,7 +641,7 @@ public:
 		state.world.for_each_province([&](auto pid) {
 			auto total_weight = total_adjacency_weight.get(pid) + 0.00001f;
 			auto control_to_transfer = control_buffer_asis.get(pid) * 0.05f;
-			state.world.province_for_each_province_adjacency(pid, [&](auto adj) {
+			state.world.province_for_each_province_adjacency_as_connected_provinces(pid, [&](auto adj) {
 				auto other = state.world.province_adjacency_get_connected_provinces(adj, 0);
 				if(other == pid) {
 					other = state.world.province_adjacency_get_connected_provinces(adj, 1);
@@ -776,7 +776,7 @@ public:
 		//auto internal_trade_employment = economy::transportation_inside_market_labor_demand(state, target.market, target.province);
 		//auto target_employment = external_trade_employment + internal_trade_employment;
 
-		//auto satisfaction = state.world.province_get_labor_demand_satisfaction(target.province, economy::labor::no_education);
+		//auto satisfaction = state.world.province_get_labor_actual_probability_to_buy(target.province, economy::labor::no_education);
 		//auto employment = target_employment * satisfaction;
 		//text::add_line(state, contents, "trade_center_employment", text::variable_type::value, text::fp_one_place{ employment });
 		//text::add_line(state, contents, labour_type_to_employment_type_text_key(economy::labor::no_education), 15);

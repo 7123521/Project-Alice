@@ -9,6 +9,8 @@
 
 // PATCHED: 上游新增的 -dump/-years 代码依赖下面两个头文件，但本头文件未包含，
 // 单独编译 entry_point_nix.cpp 时会报 price_slow / execute_pending_commands 未声明。
+// 这里用 src/ 下的全路径拼写（等价于上游的 commands.hpp / economy_stats.hpp），
+// 以免依赖包含目录里 economy/ 这一层是否被单独加进来。
 #include "economy/economy.hpp"
 #include "economy/economy_stats.hpp"
 #include "economy/economy_production.hpp"
@@ -844,7 +846,7 @@ inline void dump_month(sys::state& state, FILE* nations_csv, FILE* prices_csv, F
 				+ state.world.factory_get_secondary_employment(fac);
 			fac_cap += state.world.factory_get_size(fac);
 		}
-		auto labor_sat = double(state.world.province_get_labor_demand_satisfaction(p, economy::labor::no_education));
+		auto labor_sat = double(state.world.province_get_labor_actual_probability_to_buy(p, economy::labor::no_education));
 		auto rgo_target = double(state.world.province_get_rgo_target_employment(p, best_c));
 		fprintf(provinces_csv, "%s,%d,%s,%s,%s,%.6g,%s,%.6g,%.6g,%.6g,%.6g,%s,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g\n",
 			date.c_str(), i,
@@ -860,7 +862,7 @@ inline void dump_month(sys::state& state, FILE* nations_csv, FILE* prices_csv, F
 			([&]() { auto mc = state.world.province_get_rgo(p); return mc ? text::produce_simple_string(state, state.world.commodity_get_name(mc)) : std::string{}; })().c_str(),
 			([&]() { auto mc = state.world.province_get_rgo(p); return mc ? double(state.world.province_get_rgo_size(p, mc)) : 0.0; })(),
 			([&]() { auto mc = state.world.province_get_rgo(p); return mc ? double(state.world.province_get_rgo_target_employment(p, mc)) : 0.0; })(),
-			([&]() { auto mc = state.world.province_get_rgo(p); auto ls = double(state.world.province_get_labor_demand_satisfaction(p, economy::labor::no_education)); return mc ? double(state.world.province_get_rgo_target_employment(p, mc)) * ls : 0.0; })(),
+			([&]() { auto mc = state.world.province_get_rgo(p); auto ls = double(state.world.province_get_labor_actual_probability_to_buy(p, economy::labor::no_education)); return mc ? double(state.world.province_get_rgo_target_employment(p, mc)) * ls : 0.0; })(),
 			labor_sat,
 			double(fac_emp), double(fac_cap),
 			double(state.world.province_get_labor_supply(p, economy::labor::no_education)),
@@ -1240,7 +1242,7 @@ inline void run(sys::state& state, int years, std::string const& dump_dir) {
 		if(welfare_csv)
 			fprintf(welfare_csv, "date,pop_type,population,mean_satisfaction,savings_per_capita,basket_cost_per_capita,spent_per_capita,mean_is_rich,life_sat,everyday_sat,luxury_sat\n");
 		if(provinces_csv)
-			fprintf(provinces_csv, "date,province,name,owner,controller,population,rgo_good,rgo_size,rgo_target_employment,rgo_actual_employment,rgo_output,main_rgo,main_rgo_size,main_rgo_target,main_rgo_actual,labor_demand_satisfaction,factory_employment,factory_capacity,labor_supply_no_edu,labor_supply_basic,labor_supply_high,labor_demand_no_edu,labor_demand_basic,city_size,zero_demand,labor_supply_high_acc,labor_demand_high_acc,labor_price_high_acc,control_ratio\n");
+			fprintf(provinces_csv, "date,province,name,owner,controller,population,rgo_good,rgo_size,rgo_target_employment,rgo_actual_employment,rgo_output,main_rgo,main_rgo_size,main_rgo_target,main_rgo_actual,labor_actual_probability_to_buy,factory_employment,factory_capacity,labor_supply_no_edu,labor_supply_basic,labor_supply_high,labor_demand_no_edu,labor_demand_basic,city_size,zero_demand,labor_supply_high_acc,labor_demand_high_acc,labor_price_high_acc,control_ratio\n");
 		if(nations_csv)
 			fprintf(nations_csv, "date,tag,prestige,industrial_score,military_score,rank,is_gp,is_civilized,treasury,population,provinces,infamy,war_exhaustion,unlocked_commodities,military_spending,army_goods_cost,government,ruling_party,active_regiments,sphere_leader,vassals,nat_money,bank,market,pops,inv,rgo,factory,artisans,total\n");
 		if(prices_csv)

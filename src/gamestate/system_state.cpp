@@ -41,6 +41,7 @@
 #include "logistics_templates.hpp"
 #include "math_fns.hpp"
 #include "trade_network.hpp"
+#include "nations_templates.hpp"
 
 namespace sys {
 
@@ -1634,6 +1635,7 @@ void state::save_user_settings() const {
 	US_SAVE(graphics_mode);
 	US_SAVE(unit_disband_confirmation);
 	US_SAVE(trade_particles_count);
+	US_SAVE(current_borders_style);
 #undef US_SAVE
 
 	simple_fs::write_file(settings_location, NATIVE("user_settings.dat"), &buffer[0], uint32_t(ptr - buffer));
@@ -1705,6 +1707,7 @@ void state::load_user_settings() {
 			US_LOAD(graphics_mode);
 			US_LOAD(unit_disband_confirmation);
 			US_LOAD(trade_particles_count);
+			US_LOAD(current_borders_style);
 #undef US_LOAD
 		} while(false);
 
@@ -3355,8 +3358,10 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 	world.province_resize_labor_price(economy::labor::total);
 	world.province_resize_labor_supply(economy::labor::total);
 	world.province_resize_labor_demand(economy::labor::total);
-	world.province_resize_labor_demand_satisfaction(economy::labor::total);
-	world.province_resize_labor_supply_sold(economy::labor::total);
+	world.province_resize_labor_actual_probability_to_buy(economy::labor::total);
+	world.province_resize_labor_expected_probability_to_buy(economy::labor::total);
+	world.province_resize_labor_actual_probability_to_sell(economy::labor::total);
+	world.province_resize_labor_expected_probability_to_sell(economy::labor::total);
 	world.province_resize_pop_labor_distribution(economy::pop_labor::total);
 
 	services::initialize_size_of_dcon_arrays(*this);
@@ -3469,7 +3474,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 					region_sizes.back() += 1;
 
 					world.province_set_connected_region_id(current_id, current_fill_id);
-					for(auto rel : world.province_get_province_adjacency(current_id)) {
+					for(auto rel : world.province_get_province_adjacency_as_connected_provinces(current_id)) {
 						if((rel.get_type() & (province::border::coastal_bit | province::border::impassible_bit)) == 0) { // not leaving sea, not impassible
 							if(rel.get_connected_provinces(0).get_connected_region_id() == 0)
 								to_fill_list.push_back(rel.get_connected_provinces(0));
@@ -3495,7 +3500,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 				if(world.province_get_connected_region_id(p) != int16_t(max + 1)) {
 					world.province_set_is_coast(p, false);
 					world.province_set_port_to(p, dcon::province_id{});
-					for(auto adj : context.state.world.province_get_province_adjacency(p)) {
+					for(auto adj : context.state.world.province_get_province_adjacency_as_connected_provinces(p)) {
 						auto other = adj.get_connected_provinces(0) != p ? adj.get_connected_provinces(0) : adj.get_connected_provinces(1);
 						other.set_is_coast(false);
 						other.set_port_to(dcon::province_id{});
@@ -3507,7 +3512,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 	}
 
 	for(auto ip : context.special_impassible) {
-		for(auto adj : world.province_get_province_adjacency(ip)) {
+		for(auto adj : world.province_get_province_adjacency_as_connected_provinces(ip)) {
 			adj.set_type(uint8_t(adj.get_type() | province::border::impassible_bit));
 		}
 	}
@@ -3516,7 +3521,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 	province::for_each_land_province(*this, [&](dcon::province_id p) {
 		auto best_port = dcon::province_id{ };
 		auto best_border_length = 0;
-		for(auto adj : world.province_get_province_adjacency(p)) {
+		for(auto adj : world.province_get_province_adjacency_as_connected_provinces(p)) {
 			auto& border = map_state.map_data.adj_index_to_border_edge[adj.id.index()];
 			auto& edge = map_state.map_data.border_edges[border];
 			auto other = adj.get_connected_provinces(0) != p ? adj.get_connected_provinces(0) : adj.get_connected_provinces(1);
@@ -3783,6 +3788,12 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 	trade_network::generate_initial_trade_routes(*this);
 
 	economy::sanity_check(*this);
+	// Give all existing nations 9 diplo points to start with
+	world.execute_serial_over_nation([&](auto nations)
+	{
+		auto nations_exists = nations::exists(*this, nations);
+		world.nation_set_diplomatic_points(nations, ve::select(nations_exists, ve::fp_vector{9.0f}, world.nation_get_diplomatic_points(nations)));
+	});
 
 	economy::presimulate(*this);
 
@@ -3875,8 +3886,9 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 
 	auto step_count_hint = 10.f;
 
-	world.for_each_province_adjacency([&](auto adj) {
-		auto ignore_sea_land_province = world.province_adjacency_get_canal_or_blockade_province(adj);
+	world.for_each_province_adjacency([&](auto adj) {;
+		dcon::province_id ignore_sea_land_province = world.province_adjacency_get_blocking_prov(adj);
+		// Ignore land province connections if there is blocking prov defined for it (either strait crossing or canal)
 
 		if(!ignore_sea_land_province) {
 			if((world.province_adjacency_get_type(adj) & province::border::impassible_bit) == province::border::impassible_bit) {
@@ -4084,6 +4096,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 
 		map_state.map_data.railroad_starts.push_back(GLint(map_state.map_data.railroad_vertices.size()));
 		float distance = 0.f;
+		float prev_distance = 0.f;
 
 		int step = 0;
 
@@ -4124,7 +4137,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 			auto norm_pos = current_pos / glm::vec2(map_state.map_data.size_x, map_state.map_data.size_y);
 			auto norm_next = next_pos / glm::vec2(map_state.map_data.size_x, map_state.map_data.size_y);
 
-			auto prev_distance = distance;
+			prev_distance = distance;
 			distance += glm::length(next_pos - current_pos) / float(map_state.map_data.size_y);
 
 			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_pos, +start_normal, 0.0f, prev_distance });//C
@@ -4141,6 +4154,7 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 		}
 
 		glm::vec2 next_pos = put_in_local(mid_point_1, current_pos, float(map_state.map_data.size_x));
+		prev_distance = distance;
 		distance += glm::length(next_pos - current_pos) / float(map_state.map_data.size_y);
 
 		if(mid_point_1 != current_pos) {
@@ -4149,8 +4163,8 @@ void state::load_scenario_data(parsers::error_handler& err, sys::year_month_day 
 			auto norm_pos = current_pos / glm::vec2(map_state.map_data.size_x, map_state.map_data.size_y);
 			auto norm_next = next_pos / glm::vec2(map_state.map_data.size_x, map_state.map_data.size_y);
 
-			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_pos, +start_normal, 0.0f, 0.f });//C
-			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_pos, -start_normal, 1.0f, 0.f });//D
+			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_pos, +start_normal, 0.0f, prev_distance });//C
+			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_pos, -start_normal, 1.0f, prev_distance });//D
 			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_next, +start_normal, 0.0f, distance });
 			map_state.map_data.railroad_vertices.emplace_back(map::textured_line_vertex{ norm_next, -start_normal, 1.0f, distance });
 		}
@@ -4756,9 +4770,9 @@ void state::fill_unsaved_data() { // reconstructs derived values that are not di
 	for(uint8_t idx = 0; idx < map::national_groups_count; idx++) {
 		map_state.map_data.national_group_is_clean[idx] = false;
 	}
-
-	province::update_connected_regions(*this);
 	province::restore_unsaved_values(*this);
+	province::update_connected_regions(*this);
+
 
 	culture::update_all_nations_issue_rules(*this);
 	culture::restore_unsaved_values(*this);
@@ -5179,6 +5193,7 @@ void state::single_game_tick() {
 				break;
 			}
 		});
+		military::apply_daily_attrition(*this);
 		// unit movement update should happen before supply routes update at minimum so routes can be immediately updated upon movement completion
 		military::update_movement(*this);
 
@@ -5262,7 +5277,14 @@ void state::single_game_tick() {
 			economy::prune_factories(*this);
 			break;
 		case 2:
-			province::update_blockaded_cache(*this);
+			concurrency::parallel_invoke(
+			[&](){
+				military::update_navies_outside_range(*this);
+			},
+			[&](){
+				province::update_blockaded_cache(*this);
+			}
+			);
 			break;
 		case 3:
 			military::monthly_leaders_update(*this);
@@ -5288,7 +5310,7 @@ void state::single_game_tick() {
 			ai::update_ai_general_status(*this);
 			break;
 		case 8:
-			military::apply_attrition(*this);
+			military::apply_monthly_attrition(*this);
 			break;
 		case 9:
 			military::update_fastest_units(*this);
@@ -5298,7 +5320,14 @@ void state::single_game_tick() {
 			economy::recreate_total_government_stockpiles(*this);
 			break;
 		case 11:
-			province::update_nationalism(*this);
+			concurrency::parallel_invoke(
+			[&]() {
+				ai::delete_bad_ships(*this);
+			},
+			[&]() {
+				province::update_nationalism(*this);
+			}
+			);
 			break;
 		case 12:
 			ai::update_ai_research(*this);
@@ -6087,7 +6116,7 @@ dcon::province_id state::find_available_ferry_origin(dcon::automated_army_group_
 			continue;
 		}
 
-		for(auto adj : world.province_get_province_adjacency(current_location)) {
+		for(auto adj : world.province_get_province_adjacency_as_connected_provinces(current_location)) {
 			auto other = adj.get_connected_provinces(adj.get_connected_provinces(0) == current_location ? 1 : 0);
 
 			if(std::find(origin_port_candidates.begin(), origin_port_candidates.end(), other) == origin_port_candidates.end()) {
@@ -6436,7 +6465,7 @@ void state::army_group_distribute_tasks(dcon::automated_army_group_id group) {
 		}
 		l += 1;
 
-		for(auto adj : world.province_get_province_adjacency(current_location)) {
+		for(auto adj : world.province_get_province_adjacency_as_connected_provinces(current_location)) {
 			auto other = adj.get_connected_provinces(adj.get_connected_provinces(0) == current_location ? 1 : 0);
 
 			if(std::find(province_queue.begin(), province_queue.end(), other) == province_queue.end()) {

@@ -3123,6 +3123,9 @@ constexpr float vic2_hull_to_tonn = 20.f;
 constexpr float vic2_ship_crew_size = 150.f;
 constexpr float cargo_ship_maintenance_reduction = 0.01f;
 
+constexpr float base_gold_rgo_size = 2500.0f;
+constexpr float base_gold_rgo_potential = 5000.0f;
+
 float pop_min_wage_factor(sys::state& state, dcon::nation_id n) {
 	return state.world.nation_get_modifier_values(n, sys::national_mod_offsets::minimum_wage);
 }
@@ -4522,12 +4525,11 @@ float estimate_government_stockpile_filling_spending_after_refund(const sys::sta
 }
 
 
-tagged_vector<float, dcon::unit_supply_and_build_commodity_id> estimate_nation_army_and_navy_consumption(const sys::state& state, dcon::nation_id nation) {
-	tagged_vector<float, dcon::unit_supply_and_build_commodity_id> consumption(state.world.unit_supply_and_build_commodity_size());
+void estimate_nation_army_and_navy_consumption(const sys::state& state, dcon::nation_id nation, tagged_vector<float, dcon::unit_supply_and_build_commodity_id>& buf_out) {
 	auto accumulate_func = [&](dcon::commodity_id com_id, float amount) {
 		auto sup_build_com_id = state.world.commodity_get_unit_supply_and_build_commodity(com_id);
 		assert(sup_build_com_id);
-		consumption[sup_build_com_id] += amount;
+		buf_out[sup_build_com_id] += amount;
 	};
 	for(auto a : state.world.nation_get_army_control(nation)) {
 		for(auto r : a.get_army().get_army_membership()) {
@@ -4541,6 +4543,12 @@ tagged_vector<float, dcon::unit_supply_and_build_commodity_id> estimate_nation_a
 			military::accumulate_subunit_daily_goods_requirements<military::unit_consumption_type::reinforcement>(state, nation, r.get_ship().id, accumulate_func);
 		}
 	}
+}
+
+
+tagged_vector<float, dcon::unit_supply_and_build_commodity_id> estimate_nation_army_and_navy_consumption(const sys::state& state, dcon::nation_id nation) {
+	tagged_vector<float, dcon::unit_supply_and_build_commodity_id> consumption(state.world.unit_supply_and_build_commodity_size());
+	estimate_nation_army_and_navy_consumption(state, nation, consumption);
 	return consumption;
 }
 
@@ -5203,7 +5211,8 @@ void initialize(sys::state& state) {
 					);
 					state.world.province_set_rgo_efficiency(p, c, 1.f);
 					state.world.province_set_rgo_max_efficiency(p, c, 1.f);
-					state.world.province_set_rgo_target_employment(p, c, main_rgo == c ? pop_amount : 0.f);
+					auto base_output = state.world.commodity_get_rgo_amount(c);
+					state.world.province_set_rgo_target_employment(p, c, (main_rgo == c && base_output > 0) ? pop_amount : 0.f);
 					state.world.province_set_rgo_base_efficiency(p, c, state.world.province_get_rgo_base_efficiency(p, c) + efficiency);
 
 					auto area = state.world.province_get_state_membership(p);
@@ -5217,8 +5226,8 @@ void initialize(sys::state& state) {
 			});
 
 			// add a trickle of money rgo everywhere to produce a source of inflation
-			state.world.province_set_rgo_size(p, economy::money, state.world.province_get_rgo_size(p, economy::money) + 2500.f);
-			state.world.province_set_rgo_potential(p, economy::money, state.world.province_get_rgo_size(p, economy::money) + 5000.f);
+			state.world.province_set_rgo_size(p, economy::money, state.world.province_get_rgo_size(p, economy::money) + base_gold_rgo_size);
+			state.world.province_set_rgo_potential(p, economy::money, state.world.province_get_rgo_size(p, economy::money) + base_gold_rgo_potential);
 			state.world.province_set_rgo_efficiency(p, economy::money, 1.f);
 			state.world.province_set_rgo_max_efficiency(p, economy::money, 1.f);
 		});
@@ -5410,19 +5419,19 @@ struct commodity_profit_holder {
 float factory_unqualified_employment(sys::state const& state, dcon::factory_id f) {
 	auto pid = state.world.factory_get_province_from_factory_location(f);
 	auto employment = state.world.factory_get_unqualified_employment(f)
-		* state.world.province_get_labor_demand_satisfaction(pid, labor::no_education);
+		* state.world.province_get_labor_actual_probability_to_buy(pid, labor::no_education);
 	return employment;
 }
 float factory_primary_employment(sys::state const& state, dcon::factory_id f) {
 	auto pid = state.world.factory_get_province_from_factory_location(f);
 	auto primary_employment = state.world.factory_get_primary_employment(f)
-		* state.world.province_get_labor_demand_satisfaction(pid, labor::basic_education);
+		* state.world.province_get_labor_actual_probability_to_buy(pid, labor::basic_education);
 	return primary_employment;
 }
 float factory_secondary_employment(sys::state const& state, dcon::factory_id f) {
 	auto pid = state.world.factory_get_province_from_factory_location(f);
 	auto secondary_employment = state.world.factory_get_secondary_employment(f)
-		* state.world.province_get_labor_demand_satisfaction(pid, labor::high_education);
+		* state.world.province_get_labor_actual_probability_to_buy(pid, labor::high_education);
 	return secondary_employment;
 }
 
@@ -5430,13 +5439,13 @@ float factory_total_employment(sys::state const& state, dcon::factory_id f) {
 	auto pid = state.world.factory_get_province_from_factory_location(f);
 	return (
 		state.world.factory_get_unqualified_employment(f)
-		* state.world.province_get_labor_demand_satisfaction(pid, labor::no_education)
+		* state.world.province_get_labor_actual_probability_to_buy(pid, labor::no_education)
 		+
 		state.world.factory_get_primary_employment(f)
-		* state.world.province_get_labor_demand_satisfaction(pid, labor::basic_education)
+		* state.world.province_get_labor_actual_probability_to_buy(pid, labor::basic_education)
 		+
 		state.world.factory_get_secondary_employment(f)
-		* state.world.province_get_labor_demand_satisfaction(pid, labor::high_education)
+		* state.world.province_get_labor_actual_probability_to_buy(pid, labor::high_education)
 	);
 }
 
@@ -5449,11 +5458,11 @@ void update_pops_employment(sys::state& state) {
 		auto nation = state.world.province_get_nation_from_province_ownership(pids);
 		// calculate total pops employment:
 
-		auto no_education = state.world.province_get_labor_supply_sold(pids, labor::no_education);
-		auto basic_education = state.world.province_get_labor_supply_sold(pids, labor::basic_education); // craftsmen
-		auto high_education = state.world.province_get_labor_supply_sold(pids, labor::high_education); // clerks, clergy and bureaucrats
-		auto guild_education = state.world.province_get_labor_supply_sold(pids, labor::guild_education); // artisans
-		auto high_education_and_accepted = state.world.province_get_labor_supply_sold(pids, labor::high_education_and_accepted); // clerks, clergy and bureaucrats of accepted culture
+		auto no_education = state.world.province_get_labor_actual_probability_to_sell(pids, labor::no_education);
+		auto basic_education = state.world.province_get_labor_actual_probability_to_sell(pids, labor::basic_education); // craftsmen
+		auto high_education = state.world.province_get_labor_actual_probability_to_sell(pids, labor::high_education); // clerks, clergy and bureaucrats
+		auto guild_education = state.world.province_get_labor_actual_probability_to_sell(pids, labor::guild_education); // artisans
+		auto high_education_and_accepted = state.world.province_get_labor_actual_probability_to_sell(pids, labor::high_education_and_accepted); // clerks, clergy and bureaucrats of accepted culture
 
 		auto rgo_workers_employment =
 			state.world.province_get_pop_labor_distribution(pids, pop_labor::rgo_worker_no_education)
@@ -7899,7 +7908,7 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 		auto local_weight = size / (price_properties::service::epsilon + price);
 		auto total_weight = port_total_weight.get(mid);
 		auto local_demand_ratio = local_weight / total_weight;
-		auto sat = state.world.province_get_service_satisfaction(pid, services::list::port_capacity);
+		auto sat = state.world.province_get_service_actual_probability_to_buy(pid, services::list::port_capacity);
 		port_availability.set(mid, port_availability.get(mid) + local_demand_ratio * sat);
 		price_port_capacity.set(mid, price_port_capacity.get(mid) + local_demand_ratio * price);
 	});
@@ -9168,21 +9177,30 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 			auto supply_labor = state.world.province_get_labor_supply(ids, j);
 			auto demand_labor = state.world.province_get_labor_demand(ids, j);
 
+			// fork: reservation wage -- only the share of the pool willing to work at the
+			// prevailing wage actually offers itself, so the whole matching block runs on
+			// the effective supply while the sell probability stays relative to the full pool.
 			auto participation = ve::fp_vector{ 1.f };
 			if(reservation_wage)
 				participation = ve::apply([&](dcon::province_id pid) { return labor_participation(state, pid, j); }, ids);
 			auto effective_supply = supply_labor * participation;
 
-			auto satisfaction = ve::select(demand_labor > 0.f, ve::min(1.f, effective_supply / demand_labor), 1.f);
-			auto sold = ve::select(effective_supply > 0.f, ve::min(1.f, demand_labor / effective_supply) * participation, 1.f);
+			auto probability_buy = ve::select(demand_labor > 0.f, ve::min(1.f, effective_supply / demand_labor), 1.f);
+			auto probability_sell = ve::select(effective_supply > 0.f, ve::min(1.f, demand_labor / effective_supply) * participation, 1.f);
+			auto expected_probability_buy = ve::min(1.f, (effective_supply + 10.f) / (demand_labor + 10.f));
+			auto expected_probability_sell = ve::min(1.f, (demand_labor + 10.f) / (effective_supply + 10.f));
 
 #ifndef NDEBUG
-			ve::apply([&](auto value) { assert(std::isfinite(value) && value >= 0.f); }, sold);
-			ve::apply([&](auto value) { assert(std::isfinite(value) && value >= 0.f); }, satisfaction);
+			ve::apply([&](auto value) { assert(std::isfinite(value) && value >= 0.f); }, probability_sell);
+			ve::apply([&](auto value) { assert(std::isfinite(value) && value >= 0.f); }, probability_buy);
+			ve::apply([&](auto value) { assert(std::isfinite(value) && value >= 0.f); }, expected_probability_sell);
+			ve::apply([&](auto value) { assert(std::isfinite(value) && value >= 0.f); }, expected_probability_buy);
 #endif
 
-			state.world.province_set_labor_demand_satisfaction(ids, j, satisfaction);
-			state.world.province_set_labor_supply_sold(ids, j, sold);
+			state.world.province_set_labor_actual_probability_to_buy(ids, j, probability_buy);
+			state.world.province_set_labor_actual_probability_to_sell(ids, j, probability_sell);
+			state.world.province_set_labor_expected_probability_to_buy(ids, j, expected_probability_buy);
+			state.world.province_set_labor_expected_probability_to_sell(ids, j, expected_probability_sell);
 		});
 	});
 
@@ -9604,7 +9622,7 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 			auto current_weight = state.world.market_get_total_port_capacity_weight(mid);
 
 			auto bought_locally = current_weight == 0.f ? 0.f : local_weight / current_weight;
-			auto local_satisfied = state.world.province_get_service_satisfaction(pid, services::list::port_capacity);
+			auto local_satisfied = state.world.province_get_service_actual_probability_to_buy(pid, services::list::port_capacity);
 
 			auto sat_contribution = bought_locally * local_satisfied;
 			total_sat = total_sat + sat_contribution;
@@ -10039,12 +10057,18 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 				auto cost = state.world.market_get_cost_per_consumption_category(local_market, cat_id);
 				auto actually_bought = state.world.market_get_satisfied_demand_ratio_per_consumption_category(local_market, cat_id);
 				auto demanded = demand_consumption_category[cat_id.index()].get(ids);
+				// fork: refunds are paid only for what was actually paid, and an escrowed
+				// household pass must not double-refund on top of the batch settlement.
+				// upstream: satisfaction is scored against the per-pop needs scale, so a
+				// large pop does not drown the score in its own size.
+				auto pop_size = state.world.pop_get_size(ids);
+				auto multiplier = (pop_size + 1.f) / state.defines.alice_needs_scaling_factor;
 				auto refund = household_clearing ? 0.f : (refund_zeroed ? 0.f : (1.f - actually_bought) * cost * demanded);
 				auto savings = state.world.pop_get_savings(ids);
 				state.world.pop_set_savings(ids, savings + refund);
 				if(refund_from_escrow && !household_clearing)
 					refund_escrow_buffer.set(ids, refund_escrow_buffer.get(ids) + refund);
-				total_satisfaction_from_categories = total_satisfaction_from_categories + actually_bought * demanded * state.world.consumption_category_get_satisfaction_score(cat_id);
+				total_satisfaction_from_categories = total_satisfaction_from_categories + actually_bought * demanded / multiplier * state.world.consumption_category_get_satisfaction_score(cat_id);
 			});
 			auto satisfaction = state.world.pop_get_satisfaction(ids);
 			satisfaction = satisfaction * 0.999f + total_satisfaction_from_categories * 0.001f;
@@ -10055,9 +10079,9 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 			auto literacy = pop_demographics::get_literacy(state, ids);
 			auto old_literacy = literacy;
 
-			auto literacy_sat_paid = state.world.province_get_service_satisfaction(province, services::list::education);
-			auto literacy_sat_public = state.world.province_get_service_satisfaction_for_free(province, services::list::education);
-			auto housing_sat = state.world.province_get_service_satisfaction(province, services::list::urban_housing);
+			auto literacy_sat_paid = state.world.province_get_service_actual_probability_to_buy(province, services::list::education);
+			auto literacy_sat_public = state.world.province_get_service_actual_probability_to_obtain_for_free(province, services::list::education);
+			auto housing_sat = state.world.province_get_service_actual_probability_to_buy(province, services::list::urban_housing);
 
 			literacy =
 				literacy
@@ -11062,7 +11086,7 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 
 			price_control =
 				price_control
-				* ve::max(0.f, state.world.province_get_labor_supply_sold(ids, i) - 0.8f) * 5.f
+				* ve::max(0.f, state.world.province_get_labor_expected_probability_to_sell(ids, i) - 0.8f) * 5.f
 				* state.world.province_get_control_ratio(ids)
 				/ state.defines.alice_needs_scaling_factor
 				* min_wage_factor;
@@ -12051,22 +12075,24 @@ void try_add_factory_to_state(sys::state& state, dcon::state_instance_id s, dcon
 }
 
 command::budget_settings_data budget_minimums(sys::state& state, dcon::nation_id n) {
-	command::budget_settings_data result;
-	result.education_spending = 0;
-	result.military_spending = 0;
-	result.administrative_spending = 0;
-	result.social_spending = 0;
-	result.land_spending = 0;
-	result.naval_spending = 0;
-	result.construction_spending = 0;
-	result.stockpile_spending = 0;
-	result.poor_tax = 0;
-	result.middle_tax = 0;
-	result.rich_tax = 0;
-	result.tariffs_import = 0;
-	result.tariffs_export = 0;
-	result.domestic_investment = 0;
-	result.overseas = 0;
+	command::budget_settings_data result{
+		.education_spending = 0,
+		.military_spending = 0,
+		.administrative_spending = 0,
+		.social_spending = 0,
+		.land_spending = 0,
+		.naval_spending = 0,
+		.construction_spending = 0,
+		.stockpile_spending = 0,
+		.poor_tax = 0,
+		.middle_tax = 0,
+		.rich_tax = 0,
+		.tariffs_import = 0,
+		.tariffs_export = 0,
+		.domestic_investment = 0,
+		.overseas = 0,
+		.subsidies = 0
+	};
 	{
 		auto min_tariff = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_tariff));
 		result.tariffs_import = int8_t(std::clamp(min_tariff, 0, 100));
@@ -12097,23 +12123,24 @@ command::budget_settings_data budget_minimums(sys::state& state, dcon::nation_id
 	return result;
 }
 command::budget_settings_data budget_maximums(sys::state& state, dcon::nation_id n) {
-	command::budget_settings_data result;
-	result.education_spending = 100;
-	result.military_spending = 100;
-	result.administrative_spending = 100;
-	result.social_spending = 100;
-	result.land_spending = 100;
-	result.naval_spending = 100;
-	result.construction_spending = 100;
-	result.stockpile_spending = 100;
-	result.poor_tax = 100;
-	result.middle_tax = 100;
-	result.rich_tax = 100;
-	result.tariffs_import = 100;
-	result.tariffs_export = 100;
-	result.domestic_investment = 100;
-	result.overseas = 100;
-	result.subsidies = 100;
+	command::budget_settings_data result{
+		.education_spending = 100,
+		.military_spending = 100,
+		.administrative_spending = 100,
+		.social_spending = 100,
+		.land_spending = 100,
+		.naval_spending = 100,
+		.construction_spending = 100,
+		.stockpile_spending = 100,
+		.poor_tax = 100,
+		.middle_tax = 100,
+		.rich_tax = 100,
+		.tariffs_import = 100,
+		.tariffs_export = 100,
+		.domestic_investment = 100,
+		.overseas = 100,
+		.subsidies = 100
+	};
 
 	{
 		auto min_tariff = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_tariff));
@@ -12166,75 +12193,72 @@ command::budget_settings_data budget_maximums(sys::state& state, dcon::nation_id
 	return result;
 }
 void bound_budget_settings(sys::state& state, dcon::nation_id n) {
+	auto maximums = budget_maximums(state, n);
+	auto minimums = budget_minimums(state, n);
 	{
-		auto min_tariff = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_tariff));
-		auto max_tariff = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::max_tariff));
-		max_tariff = std::max(min_tariff, max_tariff);
 
 		{
-			auto& tariff = state.world.nation_get_tariffs_import(n);
-			state.world.nation_set_tariffs_import(n, int8_t(std::clamp(std::clamp(int32_t(tariff), min_tariff, max_tariff), 0, 100)));
+			auto tariff = state.world.nation_get_tariffs_import(n);
+			state.world.nation_set_tariffs_import(n, int8_t(std::clamp(tariff, minimums.tariffs_import, maximums.tariffs_import)));
 		}
 
 		{
-			auto& tariff = state.world.nation_get_tariffs_export(n);
-			state.world.nation_set_tariffs_export(n, int8_t(std::clamp(std::clamp(int32_t(tariff), min_tariff, max_tariff), 0, 100)));
+			auto tariff = state.world.nation_get_tariffs_export(n);
+			state.world.nation_set_tariffs_export(n,  int8_t(std::clamp(tariff, minimums.tariffs_export, maximums.tariffs_export)));
 		}
 	}
 	{
-		auto min_tax = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_tax));
-		auto max_tax = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::max_tax));
-		if(max_tax <= 0)
-			max_tax = 100;
-		max_tax = std::max(min_tax, max_tax);
 
-		auto& ptax = state.world.nation_get_poor_tax(n);
-		state.world.nation_set_poor_tax(n, int8_t(std::clamp(std::clamp(int32_t(ptax), min_tax, max_tax), 0, 100)));
-		auto& mtax = state.world.nation_get_middle_tax(n);
-		state.world.nation_set_middle_tax(n, int8_t(std::clamp(std::clamp(int32_t(mtax), min_tax, max_tax), 0, 100)));
-		auto& rtax = state.world.nation_get_rich_tax(n);
-		state.world.nation_set_rich_tax(n, int8_t(std::clamp(std::clamp(int32_t(rtax), min_tax, max_tax), 0, 100)));
+		auto ptax = state.world.nation_get_poor_tax(n);
+		state.world.nation_set_poor_tax(n, int8_t(std::clamp(ptax, minimums.poor_tax, maximums.poor_tax)));
+		auto mtax = state.world.nation_get_middle_tax(n);
+		state.world.nation_set_middle_tax(n, int8_t(std::clamp(mtax, minimums.middle_tax, maximums.rich_tax)));
+		auto rtax = state.world.nation_get_rich_tax(n);
+		state.world.nation_set_rich_tax(n, int8_t(std::clamp(rtax, minimums.rich_tax, maximums.rich_tax)));
 	}
 	{
-		auto min_spend =
-			int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_military_spending));
-		auto max_spend =
-			int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::max_military_spending));
-		if(max_spend <= 0)
-			max_spend = 100;
-		max_spend = std::max(min_spend, max_spend);
-
-		auto& v = state.world.nation_get_military_spending(n);
-		state.world.nation_set_military_spending(n, int8_t(std::clamp(std::clamp(int32_t(v), min_spend, max_spend), 0, 100)));
+		auto v = state.world.nation_get_military_spending(n);
+		state.world.nation_set_military_spending(n, int8_t(std::clamp(v, minimums.military_spending, maximums.military_spending)));
 	}
 	{
-		auto min_spend = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_social_spending));
-		auto max_spend = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::max_social_spending));
-		if(max_spend <= 0)
-			max_spend = 100;
-		max_spend = std::max(min_spend, max_spend);
-
-		auto& v = state.world.nation_get_social_spending(n);
-		state.world.nation_set_social_spending(n, int8_t(std::clamp(std::clamp(int32_t(v), min_spend, max_spend), 0, 100)));
+		auto v = state.world.nation_get_social_spending(n);
+		state.world.nation_set_social_spending(n, int8_t(std::clamp(v, minimums.social_spending, maximums.social_spending)));
 	}
 	{
-		auto min_spend = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_domestic_investment));
-		auto max_spend = int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::max_domestic_investment));
-		if(max_spend <= 0)
-			max_spend = 100;
-		max_spend = std::max(min_spend, max_spend);
-
-		auto& v = state.world.nation_get_domestic_investment_spending(n);
-		state.world.nation_set_domestic_investment_spending(n, int8_t(std::clamp(std::clamp(int32_t(v), min_spend, max_spend), 0, 100)));
+		auto v = state.world.nation_get_domestic_investment_spending(n);
+		state.world.nation_set_domestic_investment_spending(n, int8_t(std::clamp(v, minimums.domestic_investment, maximums.domestic_investment)));
 	}
 	{
-		auto min_spend =
-			int32_t(100.0f * state.world.nation_get_modifier_values(n, sys::national_mod_offsets::min_land_upkeep));
-		auto max_spend = 100;
-		max_spend = std::max(min_spend, max_spend);
-
-		auto& v = state.world.nation_get_land_spending(n);
-		state.world.nation_set_land_spending(n, int8_t(std::clamp(std::clamp(int32_t(v), min_spend, max_spend), 0, 100)));
+		auto v = state.world.nation_get_land_spending(n);
+		state.world.nation_set_land_spending(n, int8_t(std::clamp(v, minimums.land_spending, maximums.land_spending)));
+	}
+	{
+		auto v = state.world.nation_get_administrative_spending(n);
+		state.world.nation_set_administrative_spending(n, int8_t(std::clamp(v, minimums.administrative_spending, maximums.administrative_spending)));
+	}
+	{
+		auto v = state.world.nation_get_construction_spending(n);
+		state.world.nation_set_construction_spending(n, int8_t(std::clamp(v, minimums.construction_spending, maximums.construction_spending)));
+	}
+	{
+		auto v = state.world.nation_get_education_spending(n);
+		state.world.nation_set_education_spending(n, int8_t(std::clamp(v, minimums.education_spending, maximums.education_spending)));
+	}
+	{
+		auto v = state.world.nation_get_naval_spending(n);
+		state.world.nation_set_naval_spending(n, int8_t(std::clamp(v, minimums.naval_spending, maximums.naval_spending)));
+	}
+	{
+		auto v = state.world.nation_get_subsidies_spending(n);
+		state.world.nation_set_subsidies_spending(n, int8_t(std::clamp(v, minimums.subsidies, maximums.subsidies)));
+	}
+	{
+		auto v = state.world.nation_get_stockpile_spending(n);
+		state.world.nation_set_stockpile_spending(n, int8_t(std::clamp(v, minimums.stockpile_spending, maximums.stockpile_spending)));
+	}
+	{
+		auto v = state.world.nation_get_overseas_spending(n);
+		state.world.nation_set_overseas_spending(n, int8_t(std::clamp(v, minimums.overseas, maximums.overseas)));
 	}
 }
 
